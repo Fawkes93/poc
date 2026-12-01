@@ -84,6 +84,29 @@ def test_log_page_filters_today_yesterday_and_last_week(tmp_path):
         monitor.shutdown()
 
 
+def test_log_page_is_dark_and_light_keeps_the_filters(tmp_path):
+    store = Store(tmp_path / "poc.sqlite")
+    store.log("info", "cycle", "hourly check")
+    store.log("warn", "quote", "slow quote")
+
+    monitor = start_monitor(Settings(log_http=True, log_http_host="127.0.0.1", log_http_port=0), store)
+    assert monitor is not None
+    try:
+        page = urlopen(monitor.url).read().decode()
+        assert 'data-theme="dark"' in page
+        assert 'href="/?theme=light"' in page
+        assert '<a class="on" href="/">Dark</a>' in page
+
+        light = urlopen(monitor.url + "?theme=light&level=warning&when=today").read().decode()
+        assert 'data-theme="light"' in light
+        assert "slow quote" in light
+        assert "hourly check" not in light
+        assert 'href="/?level=warn&when=today&theme=light"' in light
+        assert 'href="/?level=warn&when=today"' in light
+    finally:
+        monitor.shutdown()
+
+
 def test_log_server_stays_off_when_disabled(tmp_path):
     store = Store(tmp_path / "poc.sqlite")
     assert start_monitor(Settings(log_http=False), store) is None

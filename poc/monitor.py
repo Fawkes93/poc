@@ -63,6 +63,7 @@ def _handler(store: Store):
             parsed = urlparse(self.path)
             level = _query_level(parsed.query)
             when = _query_when(parsed.query)
+            theme = _query_theme(parsed.query)
             now = datetime.now(timezone.utc)
             store.prune_logs(log_cutoff(now))
             since, until = _window(when, now)
@@ -76,7 +77,7 @@ def _handler(store: Store):
             if parsed.path not in {"", "/"}:
                 self._send(404, "text/plain; charset=utf-8", b"not found")
                 return
-            self._send(200, "text/html; charset=utf-8", _page(rows, level, when).encode())
+            self._send(200, "text/html; charset=utf-8", _page(rows, level, when, theme).encode())
 
         def log_message(self, fmt: str, *args: object) -> None:
             return
@@ -130,27 +131,42 @@ def format_when(stamp: str) -> str:
     return f"{moment.day} {moment.strftime('%b')} {moment.strftime('%H:%M')}"
 
 
-def _href(level: str, when: str) -> str:
+def _query_theme(query: str) -> str:
+    text = parse_qs(query).get("theme", [""])[0].strip().lower()
+    return "light" if text == "light" else "dark"
+
+
+def _href(level: str, when: str, theme: str) -> str:
     params = {}
     if level:
         params["level"] = level
     if when:
         params["when"] = when
+    if theme == "light":
+        params["theme"] = "light"
     query = urlencode(params)
     return f"/?{query}" if query else "/"
 
 
-def _links(options: tuple[tuple[str, str], ...], selected: str, level: str, when: str, kind: str) -> str:
+def _links(options: tuple[tuple[str, str], ...], selected: str, level: str, when: str, kind: str, theme: str) -> str:
     links = []
     for value, label in options:
         current_level = value if kind == "level" else level
         current_when = value if kind == "when" else when
         mark = " on" if value == selected else ""
-        links.append(f'<a class="{mark.strip()}" href="{_href(current_level, current_when)}">{label}</a>')
+        links.append(f'<a class="{mark.strip()}" href="{_href(current_level, current_when, theme)}">{label}</a>')
     return "".join(links)
 
 
-def _page(rows: list[dict], level: str, when: str) -> str:
+def _theme_links(theme: str, level: str, when: str) -> str:
+    links = []
+    for value, label in (("dark", "Dark"), ("light", "Light")):
+        mark = " on" if value == theme else ""
+        links.append(f'<a class="{mark.strip()}" href="{_href(level, when, value)}">{label}</a>')
+    return "".join(links)
+
+
+def _page(rows: list[dict], level: str, when: str, theme: str = "dark") -> str:
     body = []
     if not rows:
         body.append('<p class="empty">No rows for this filter.</p>')
@@ -169,24 +185,29 @@ def _page(rows: list[dict], level: str, when: str) -> str:
             )
         body.append("</tbody></table>")
     return (
-        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        f"<!DOCTYPE html><html lang=\"en\" data-theme=\"{theme}\"><head><meta charset=\"utf-8\">"
         "<meta http-equiv=\"refresh\" content=\"5\">"
         "<title>POC logs</title><style>"
-        "body{font:14px/1.45 ui-sans-serif,system-ui,sans-serif;margin:24px;color:#1c1917;background:#fafaf9}"
+        ":root{color-scheme:dark;--bg:#0c0a09;--fg:#e7e5e4;--line:#292524;--muted:#a8a29e;"
+        "--chip:#44403c;--on:#e7e5e4;--on-fg:#0c0a09;--warn:#fdba74;--error:#fca5a5}"
+        "html[data-theme=light]{color-scheme:light;--bg:#fafaf9;--fg:#1c1917;--line:#e7e5e4;--muted:#78716c;"
+        "--chip:#d6d3d1;--on:#1c1917;--on-fg:#fafaf9;--warn:#9a3412;--error:#b91c1c}"
+        "body{font:14px/1.45 ui-sans-serif,system-ui,sans-serif;margin:24px;color:var(--fg);background:var(--bg)}"
         "h1{font-size:18px;font-weight:600;margin:0 0 16px}"
         "nav{margin:0 0 10px}"
-        "nav a{display:inline-block;margin:0 8px 0 0;padding:4px 10px;border:1px solid #d6d3d1;border-radius:999px;"
+        "nav a{display:inline-block;margin:0 8px 0 0;padding:4px 10px;border:1px solid var(--chip);border-radius:999px;"
         "color:inherit;text-decoration:none}"
-        "nav a.on{background:#1c1917;color:#fafaf9;border-color:#1c1917}"
+        "nav a.on{background:var(--on);color:var(--on-fg);border-color:var(--on)}"
         "table{width:100%;border-collapse:collapse;margin-top:16px}"
-        "th,td{text-align:left;vertical-align:top;padding:8px 10px;border-top:1px solid #e7e5e4}"
-        "th{font-size:12px;color:#78716c;font-weight:600}"
+        "th,td{text-align:left;vertical-align:top;padding:8px 10px;border-top:1px solid var(--line)}"
+        "th{font-size:12px;color:var(--muted);font-weight:600}"
         ".when{white-space:nowrap;font-variant-numeric:tabular-nums}"
         ".detail{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,monospace;font-size:12px}"
-        ".warn{color:#9a3412}.error{color:#b91c1c}.empty{color:#78716c}"
+        ".warn{color:var(--warn)}.error{color:var(--error)}.empty{color:var(--muted)}"
         "</style></head><body><h1>POC logs</h1>"
-        f"<nav>{_links(_WHENS, when, level, when, 'when')}</nav>"
-        f"<nav>{_links(_LEVELS, level, level, when, 'level')}</nav>"
+        f"<nav>{_links(_WHENS, when, level, when, 'when', theme)}</nav>"
+        f"<nav>{_links(_LEVELS, level, level, when, 'level', theme)}</nav>"
+        f"<nav>{_theme_links(theme, level, when)}</nav>"
         + "".join(body)
         + "</body></html>"
     )

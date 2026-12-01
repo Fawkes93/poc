@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from poc.config import Settings
 from poc.models import Decision
-from poc.risk import check_entry, entry_block
+from poc.risk import cash_pnl, check_entry, entry_block, lots_for_balance
 
 OPEN = datetime(2026, 11, 11, 12, tzinfo=timezone.utc)
 WEEKEND = datetime(2026, 11, 14, 12, tzinfo=timezone.utc)
@@ -54,6 +54,43 @@ def test_stop_closer_than_five_dollars_is_rejected():
 def test_loss_above_twenty_five_dollars_is_rejected():
     result = _check(_decision(stop_loss=2370, take_profit=2450))
     assert result.reason == "loss_cap"
+
+
+def test_lot_size_steps_with_each_hundred_dollars():
+    assert lots_for_balance(0) == 0.01
+    assert lots_for_balance(99.99) == 0.01
+    assert lots_for_balance(100) == 0.01
+    assert lots_for_balance(199.99) == 0.01
+    assert lots_for_balance(200) == 0.02
+    assert lots_for_balance(350) == 0.03
+
+
+def test_balance_sets_the_lot_and_keeps_the_price_stop():
+    sized = _check(_decision(), balance=200, currency="USD")
+    assert sized.ok
+    assert sized.volume == 0.02
+    wide = _check(_decision(stop_loss=2370, take_profit=2450), balance=200, currency="usd")
+    assert wide.reason == "loss_cap"
+    small = _check(_decision(), balance=80)
+    assert small.ok
+    assert small.volume == 0.01
+    missing = _check(_decision(), settings=Settings(trading_enabled=True, factor_mode="http"))
+    assert missing.reason == "balance"
+    assert _check(_decision(), balance=500, currency="EUR").reason == "balance_currency"
+
+
+def test_cash_pnl_is_the_change_from_one_usd_close():
+    assert cash_pnl(100, 82.71, 1, "USD") == -17.29
+    assert cash_pnl(100, 80, 2, "USD") is None
+    assert cash_pnl(None, 80, 1, "USD") is None
+    assert cash_pnl(100, 80, 1, "EUR") is None
+
+
+def test_stop_risk_above_cash_is_rejected():
+    assert _check(_decision(), balance=19, currency="USD").reason == "balance_risk"
+    fitted = _check(_decision(stop_loss=2385, take_profit=2420), balance=19, currency="USD")
+    assert fitted.ok
+    assert fitted.volume == 0.01
 
 
 def test_low_reward_is_rejected():

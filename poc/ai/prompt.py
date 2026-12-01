@@ -14,9 +14,9 @@ price is the mid of bid and ask. A buy is checked and sent on the ask. A sell is
 
 One active trade. When a position is open, or a pending order is working, action is "none". Manage the open position. When the book is flat, a new trade is allowed. When a pending order is working and the idea is stale, cancel that order id and you may return a new order in the same answer. When the pending order still matches the map, leave it and use action "none".
 
-recent_trades are closed trades, newest first. result is win, loss, or flat. pnl_usd is dollars from entry to the price when the close was noticed. Read them before a new idea.
+recent_trades are closed trades, newest first. result is win, loss, or flat. pnl_usd is the account cash change when one position closed. When pnl_source is quote, that cash change was missing and pnl_usd is the move from entry to the quote when the close was noticed. Read them before a new idea.
 
-Volume is fixed. Ignore your own volume. confidence is an integer from 0 to 100. Write 70, not 0.70. A new trade needs 60 or higher.
+Volume is 0.01 lot for each 100 of account balance, rounded down. Under 100, the size stays 0.01. Ignore your own volume. confidence is an integer from 0 to 100. Write 70, not 0.70. A new trade needs 60 or higher.
 
 max_loss_usd is the most this order may lose. A wider stop is rejected. min_stop_usd is the closest stop. min_rr is the minimum reward divided by risk.
 

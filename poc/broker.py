@@ -10,6 +10,22 @@ import httpx
 from poc.config import Settings
 
 
+def _money(value: object) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _currency(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().upper()
+    return text or None
+
+
 class Broker(Protocol):
     def place(self, payload: dict[str, Any], run_id: str) -> dict[str, Any]:
         ...
@@ -23,6 +39,9 @@ class Broker(Protocol):
     def list_positions(self) -> list[dict[str, Any]]:
         ...
 
+    def describe_book(self) -> dict[str, Any]:
+        ...
+
     def list_pending_orders(self) -> list[dict[str, Any]]:
         ...
 
@@ -33,6 +52,8 @@ class StubBroker:
         self.managed: list[dict[str, Any]] = []
         self.cancelled: list[dict[str, Any]] = []
         self.positions: list[dict[str, Any]] = []
+        self.balance: float | None = None
+        self.currency: str | None = None
         self._n = 0
 
     def place(self, payload: dict[str, Any], run_id: str) -> dict[str, Any]:
@@ -75,6 +96,13 @@ class StubBroker:
 
     def list_positions(self) -> list[dict[str, Any]]:
         return list(self.positions)
+
+    def describe_book(self) -> dict[str, Any]:
+        return {
+            "positions": list(self.positions),
+            "balance": self.balance,
+            "currency": self.currency,
+        }
 
 
 class HttpBroker:
@@ -138,6 +166,13 @@ class HttpBroker:
         )
 
     def list_positions(self) -> list[dict[str, Any]]:
+        rows = self.describe_book().get("positions")
+        if not isinstance(rows, list):
+            raise RuntimeError("unexpected positions payload")
+        return rows
+
+    def describe_book(self) -> dict[str, Any]:
+        """Open POC positions plus the account balance from GET /api/positions."""
         if not self.settings.factor_api_token:
             raise RuntimeError("missing_factor_token")
         params: dict[str, str] = {"label": self.settings.label}
@@ -153,10 +188,19 @@ class HttpBroker:
             raise RuntimeError(self._body(response).get("message") or f"http {response.status_code}")
         body = response.json()
         if isinstance(body, list):
-            return body
-        if isinstance(body, dict) and isinstance(body.get("positions"), list):
-            return body["positions"]
-        raise RuntimeError("unexpected positions payload")
+            return {"positions": body, "balance": None, "currency": None}
+        if not isinstance(body, dict):
+            raise RuntimeError("unexpected positions payload")
+        if body.get("success") is False:
+            raise RuntimeError(str(body.get("message") or "positions failed"))
+        rows = body.get("positions")
+        if not isinstance(rows, list):
+            raise RuntimeError("unexpected positions payload")
+        return {
+            "positions": rows,
+            "balance": _money(body.get("balance")),
+            "currency": _currency(body.get("currency")),
+        }
 
     def list_pending_orders(self) -> list[dict[str, Any]]:
         if not self.settings.factor_api_token:

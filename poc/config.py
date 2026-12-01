@@ -33,8 +33,7 @@ def _int(name: str, default: int) -> int:
 @dataclass
 class Settings:
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-3.6-flash"
-    gemini_fallback_model: str = "gemini-4-hydrogen"
+    gemini_model: str = "gemini-4-hydrogen"
     gemini_attempts: int = 3
     grok_api_key: str = ""
     grok_model: str = "grok-4.7"
@@ -102,10 +101,7 @@ class Settings:
         grok_key = os.getenv("XAI_API_KEY", "").strip() or os.getenv("GROK_API_KEY", "").strip()
         return cls(
             gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
-            gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.6-flash").strip() or "gemini-3.6-flash",
-            gemini_fallback_model=(
-                os.getenv("GEMINI_FALLBACK_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
-            ),
+            gemini_model=os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen",
             gemini_attempts=attempts if attempts > 0 else 3,
             grok_api_key=grok_key,
             grok_model=os.getenv("GROK_MODEL", "grok-4.7").strip() or "grok-4.7",

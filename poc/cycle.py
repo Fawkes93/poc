@@ -20,7 +20,7 @@ from poc.market import as_utc, session_name, weekend_closed
 from poc.models import Decision, ManageItem
 from poc.profile import build_profile, developing_week, previous_week, with_location
 from poc.quote import latest_price, spot_quote
-from poc.risk import check_entry, check_manage, entry_block, pnl_result, pnl_usd
+from poc.risk import cash_pnl, check_entry, check_manage, entry_block, order_volume, pnl_result, pnl_usd
 from poc.store import Store
 
 _LOCK = threading.Lock()
@@ -199,14 +199,33 @@ def _profile_bars(
     return bars, "ctrader"
 
 
-def _load_positions(factor: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
+def _load_book(
+    factor: Any,
+) -> tuple[list[dict[str, Any]] | None, float | None, str | None, str | None]:
+    """Positions, balance, currency, and an error. Balance is deposit cash, not equity."""
     try:
-        rows = factor.list_positions()
+        if hasattr(factor, "describe_book"):
+            book = factor.describe_book()
+        else:
+            book = {"positions": factor.list_positions(), "balance": None, "currency": None}
     except Exception as exc:
-        return None, str(exc)
+        return None, None, None, str(exc)
+    if not isinstance(book, dict):
+        return None, None, None, "positions payload was not a list"
+    rows = book.get("positions")
     if not isinstance(rows, list):
-        return None, "positions payload was not a list"
-    return [row for row in rows if isinstance(row, dict)], None
+        return None, None, None, "positions payload was not a list"
+    return (
+        [row for row in rows if isinstance(row, dict)],
+        _number(book.get("balance")),
+        _currency(book.get("currency")),
+        None,
+    )
+
+
+def _load_positions(factor: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
+    positions, _balance, _currency_code, error = _load_book(factor)
+    return positions, error
 
 
 def _number(value: object) -> float | None:
@@ -216,6 +235,13 @@ def _number(value: object) -> float | None:
         return float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
+
+
+def _currency(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().upper()
+    return text or None
 
 
 def _side(value: object) -> str | None:
@@ -244,6 +270,7 @@ def _recent_results(store: Store, limit: int = 8) -> list[dict[str, Any]]:
                 "entry": row.get("entry_price"),
                 "exit": detail.get("exit_price"),
                 "pnl_usd": detail.get("pnl_usd"),
+                "pnl_source": detail.get("pnl_source") or "quote",
                 "result": result,
             }
         )
@@ -278,8 +305,9 @@ def _close_text(
     exit_price: float | None,
     pnl: float | None,
     reason: str,
+    pnl_source: str = "quote",
 ) -> str:
-    """Name the cTrader order. The dollar figure is the quote, not the broker fill."""
+    """Name the cTrader order. Cash is the account balance change. Quote is the fallback."""
     if order_id and reason == "missing":
         lines = [f"POC order {order_id} is no longer open"]
     elif order_id:
@@ -294,9 +322,20 @@ def _close_text(
         lines.append(levels)
     if order_id:
         lines.append(f"position {position_id}")
-    if pnl is not None and exit_price is not None:
+    if pnl is not None and pnl_source == "balance":
+        line = f"pnl {pnl} from balance"
+        if exit_price is not None:
+            line += f", quote {exit_price}"
+        lines.append(line)
+    elif pnl is not None and exit_price is not None:
         lines.append(f"estimate {pnl} from quote {exit_price}")
     return "\n".join(lines)
+
+
+def _remember_cash(store: Store, balance: float | None, currency: str | None) -> None:
+    if balance is None or str(currency or "").strip().upper() != "USD":
+        return
+    store.set("cash_balance", f"{round(float(balance), 2):.2f}")
 
 
 def _record_close(
@@ -309,6 +348,7 @@ def _record_close(
     oz_per_lot: float,
     notify: Callable[[str], None] | None,
     position: dict[str, Any] | None = None,
+    cash_pnl_usd: float | None = None,
 ) -> None:
     fill = store.latest_fill(position_id) or {}
     source = position or {}
@@ -319,11 +359,12 @@ def _record_close(
     volume = _number(fill.get("volume"))
     if volume is None:
         volume = _number(source.get("volume"))
-    pnl = None
-    result = None
+    quote_pnl = None
     if side and entry is not None and exit_price is not None and volume is not None:
-        pnl = pnl_usd(side, entry, exit_price, volume, oz_per_lot)
-        result = pnl_result(pnl)
+        quote_pnl = pnl_usd(side, entry, exit_price, volume, oz_per_lot)
+    pnl_source = "balance" if cash_pnl_usd is not None else "quote"
+    pnl = cash_pnl_usd if cash_pnl_usd is not None else quote_pnl
+    result = pnl_result(pnl) if pnl is not None else None
     stop = _number(fill.get("stop_loss")) or _number(source.get("stop_loss"))
     take_profit = _number(fill.get("take_profit")) or _number(source.get("take_profit"))
     order_id = fill.get("order_id")
@@ -340,7 +381,13 @@ def _record_close(
         take_profit=take_profit,
         position_id=position_id,
         order_id=None if order_id is None else str(order_id),
-        detail={"exit_price": exit_price, "pnl_usd": pnl, "result": result},
+        detail={
+            "exit_price": exit_price,
+            "pnl_usd": pnl,
+            "quote_pnl": quote_pnl,
+            "pnl_source": pnl_source,
+            "result": result,
+        },
     )
     if notify is not None:
         notify(
@@ -355,6 +402,7 @@ def _record_close(
                 exit_price=exit_price,
                 pnl=pnl,
                 reason=reason,
+                pnl_source=pnl_source,
             )
         )
 
@@ -423,10 +471,13 @@ def _reconcile(
     notify: Callable[[str], None] | None,
     oz_per_lot: float,
     factor: Any,
+    balance: float | None = None,
+    currency: str | None = None,
 ) -> list[str]:
     current = {str(row.get("position_id")) for row in positions if row.get("position_id")}
     previous = set(store.open_ids())
     closed = sorted(previous - current)
+    taken = cash_pnl(_number(store.get("cash_balance")), balance, len(closed), currency)
     for position_id in closed:
         _record_close(
             store,
@@ -436,6 +487,7 @@ def _reconcile(
             run_id=None,
             oz_per_lot=oz_per_lot,
             notify=notify,
+            cash_pnl_usd=taken,
         )
     appeared = current - previous
     pending = store.pending()
@@ -479,6 +531,7 @@ def _reconcile(
             )
     store.set_open_ids(sorted(current))
     _reconcile_pending(store, factor, notify)
+    _remember_cash(store, balance, currency)
     return closed
 
 
@@ -543,13 +596,13 @@ def flatten(settings: Settings, store: Store, factor: Any) -> str:
     """Close POC positions and cancel the working pending order."""
     lines: list[str] = []
     run_id = uuid4().hex
-    positions, error = _load_positions(factor)
+    positions, balance, currency, error = _load_book(factor)
     if error:
         store.error(error, run_id=run_id)
         lines.append(f"positions {error}")
     else:
         exit_price = _flat_exit(factor)
-        closed_ids: list[str] = []
+        closed_rows: list[dict[str, Any]] = []
         for row in positions or []:
             position_id = str(row.get("position_id"))
             payload = {
@@ -561,17 +614,7 @@ def flatten(settings: Settings, store: Store, factor: Any) -> str:
             sent = factor.manage(payload, run_id)
             lines.append(f"close {row.get('position_id')} {sent.get('message')}")
             if sent.get("success"):
-                _record_close(
-                    store,
-                    position_id=position_id,
-                    exit_price=exit_price,
-                    reason="flat",
-                    run_id=run_id,
-                    oz_per_lot=settings.oz_per_lot,
-                    notify=None,
-                    position=row,
-                )
-                closed_ids.append(position_id)
+                closed_rows.append(row)
             else:
                 store.trade(
                     run_id=run_id,
@@ -581,6 +624,22 @@ def flatten(settings: Settings, store: Store, factor: Any) -> str:
                     position_id=position_id,
                     side=row.get("side"),
                 )
+        _, after, after_currency, after_error = _load_book(factor)
+        taken = None if after_error else cash_pnl(balance, after, len(closed_rows), after_currency or currency)
+        for row in closed_rows:
+            _record_close(
+                store,
+                position_id=str(row.get("position_id")),
+                exit_price=exit_price,
+                reason="flat",
+                run_id=run_id,
+                oz_per_lot=settings.oz_per_lot,
+                notify=None,
+                position=row,
+                cash_pnl_usd=taken,
+            )
+        _remember_cash(store, after if after is not None else balance, after_currency or currency)
+        closed_ids = {str(row.get("position_id")) for row in closed_rows}
         store.set_open_ids([item for item in store.open_ids() if item not in closed_ids])
     pending = store.pending()
     if pending and pending.get("order_id"):
@@ -707,13 +766,25 @@ def _run(
     prior = with_location(build_profile(profile_bars, week_start, week_end), price)
     developing = with_location(build_profile(profile_bars, dev_start, dev_end), price)
     levels = build_levels(candles, now, price, settings.sr_cluster_usd)
-    positions, position_error = _load_positions(factor)
+    positions, balance, currency, position_error = _load_book(factor)
     if position_error:
         store.error(position_error, run_id=run_id)
         store.log("error", "positions", position_error)
     else:
-        _reconcile(store, positions or [], price, now, notify, settings.oz_per_lot, factor)
-        positions, position_error = _load_positions(factor)
+        _reconcile(
+            store,
+            positions or [],
+            price,
+            now,
+            notify,
+            settings.oz_per_lot,
+            factor,
+            balance=balance,
+            currency=currency,
+        )
+        positions, balance, currency, position_error = _load_book(factor)
+        if not position_error:
+            _remember_cash(store, balance, currency)
     pending = store.pending()
     halted = store.get("halted", "0") == "1"
     store.log(
@@ -729,6 +800,8 @@ def _run(
             "prior": prior.view(),
             "developing": developing.view(),
             "trend": levels["trend"],
+            "balance": balance,
+            "currency": currency,
         },
     )
 
@@ -778,7 +851,8 @@ def _run(
         "max_loss_usd": settings.max_loss_usd,
         "min_stop_usd": settings.min_stop_usd,
         "min_rr": settings.min_rr,
-        "volume_lots": settings.volume_lots,
+        "balance": balance,
+        "volume_lots": order_volume(settings, balance, currency)[0],
         "min_confidence": settings.min_confidence,
     }
     def _choose(ctx: dict[str, Any]) -> Decision:
@@ -803,7 +877,7 @@ def _run(
         settings, store, factor, decision, positions or [], run_id, notify, price
     )
     if positions is not None:
-        positions, position_error = _load_positions(factor)
+        positions, balance, currency, position_error = _load_book(factor)
 
     block = entry_block(
         halted=halted,
@@ -821,6 +895,8 @@ def _run(
         positions=positions or [],
         profile_ready=prior.poc is not None,
         daily_loss=store.realized_loss_usd(as_utc(now).date()),
+        balance=balance,
+        currency=currency,
     )
     if decision.action == "none":
         result.final = "none"

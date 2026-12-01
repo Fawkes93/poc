@@ -1,7 +1,8 @@
-"""Entry checks. Size is fixed. Loss on 0.01 lot stays inside the dollar cap."""
+"""Entry checks. Size steps with the account balance. Loss on 0.01 lot stays inside the dollar cap."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -37,9 +38,53 @@ def allowed_loss(settings: Settings, volume: float) -> float:
     return settings.max_loss_usd * (volume / unit)
 
 
+def lots_for_balance(balance: float, *, step_usd: float = 100.0, lot_per_step: float = 0.01) -> float:
+    """0.01 lot for each whole 100 of balance. Under 100 stays at 0.01. 200 is 0.02."""
+    if step_usd <= 0 or lot_per_step <= 0:
+        return 0.0
+    if balance < step_usd:
+        return round(lot_per_step, 2)
+    steps = int(math.floor(balance / step_usd))
+    return round(steps * lot_per_step, 2)
+
+
+def order_volume(
+    settings: Settings,
+    balance: float | None = None,
+    currency: str | None = None,
+) -> tuple[float | None, str | None]:
+    """Lots for this order, or a reason when the balance cannot size it."""
+    code = str(currency).strip().upper() if currency else ""
+    if code and code != "USD":
+        return None, "balance_currency"
+    if balance is None:
+        if settings.factor_mode == "http":
+            return None, "balance"
+        lots = settings.volume_lots
+        return (lots, None) if lots > 0 else (None, "balance")
+    lots = lots_for_balance(balance)
+    if lots <= 0:
+        return None, "balance"
+    return lots, None
+
+
 def pnl_usd(side: str, entry: float, exit_price: float, volume: float, oz_per_lot: float) -> float:
     diff = (exit_price - entry) if side == "buy" else (entry - exit_price)
     return round(diff * volume * oz_per_lot, 2)
+
+
+def cash_pnl(
+    previous: float | None,
+    current: float | None,
+    closed: int,
+    currency: str | None,
+) -> float | None:
+    """Cash change for one USD close. None when the figure would mix trades or currencies."""
+    if closed != 1 or previous is None or current is None:
+        return None
+    if str(currency or "").strip().upper() != "USD":
+        return None
+    return round(float(current) - float(previous), 2)
 
 
 def pnl_result(pnl: float) -> str:
@@ -75,6 +120,8 @@ def check_entry(
     positions: list[dict[str, Any]],
     profile_ready: bool,
     daily_loss: float,
+    balance: float | None = None,
+    currency: str | None = None,
 ) -> Check:
     if decision.action == "none":
         return Check(False, "no_trade")
@@ -114,9 +161,14 @@ def check_entry(
         return Check(False, "stop_side")
     if risk < settings.min_stop_usd:
         return Check(False, "stop_too_tight")
-    volume = settings.volume_lots
-    if loss_usd(entry, stop, volume, settings.oz_per_lot) > allowed_loss(settings, volume) + 1e-9:
+    volume, volume_reason = order_volume(settings, balance, currency)
+    if volume_reason or volume is None:
+        return Check(False, volume_reason or "balance")
+    loss = loss_usd(entry, stop, volume, settings.oz_per_lot)
+    if loss > allowed_loss(settings, volume) + 1e-9:
         return Check(False, "loss_cap")
+    if balance is not None and loss > float(balance) + 1e-9:
+        return Check(False, "balance_risk")
     if reward / risk < settings.min_rr:
         return Check(False, "rr")
     order_type = "market" if decision.action == "market" else pending_order_type(decision.side, entry, price)

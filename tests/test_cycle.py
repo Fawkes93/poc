@@ -77,6 +77,43 @@ def test_sqlite_has_the_five_tables_and_a_quiet_cycle_writes_them(tmp_path):
     assert store.alerts() == [{"price": 2410.0, "type": "custom"}]
 
 
+def test_order_size_follows_the_balance_and_drops_when_it_does(tmp_path):
+    decision = _decision(
+        action="market",
+        side="buy",
+        stop_loss=2380,
+        take_profit=2430,
+        reasoning="price is at value",
+    )
+
+    def run(balance: float):
+        factor = StubBroker()
+        factor.balance = balance
+        factor.currency = "USD"
+        result = run_cycle(
+            settings=Settings(trading_enabled=True),
+            store=_store(tmp_path / str(balance)),
+            factor=factor,
+            now=NOW,
+            decide=lambda context: decision,
+            candles=_bars(),
+            price=2400.0,
+        )
+        return factor, result
+
+    two, placed = run(200)
+    assert placed.final == "market"
+    assert two.orders[0]["payload"]["volume"] == 0.02
+
+    one, smaller = run(150)
+    assert smaller.final == "market"
+    assert one.orders[0]["payload"]["volume"] == 0.01
+
+    small, kept = run(90)
+    assert kept.final == "market"
+    assert small.orders[0]["payload"]["volume"] == 0.01
+
+
 def test_flat_book_can_trade_again_and_the_close_is_a_result(tmp_path):
     store = _store(tmp_path)
     factor = StubBroker()
@@ -397,6 +434,46 @@ def test_notes_name_the_ctrader_order(tmp_path):
     close = store.closed_trades(limit=1)[0]
     assert close["order_id"] == "ord-1"
     assert close["position_id"] == "696288550"
+
+
+def test_one_close_records_the_cash_change(tmp_path):
+    store = _store(tmp_path)
+    store.set_open_ids(["7"])
+    store.set("cash_balance", "100.00")
+    store.trade(
+        kind="fill",
+        status="filled",
+        side="sell",
+        order_type="limit",
+        volume=0.01,
+        entry_price=3871.5,
+        stop_loss=3878.5,
+        take_profit=3854,
+        position_id="7",
+        order_id="ord-1",
+    )
+    factor = StubBroker()
+    factor.balance = 117.5
+    factor.currency = "USD"
+    notes: list[str] = []
+    run_cycle(
+        settings=Settings(),
+        store=store,
+        factor=factor,
+        now=NOW,
+        decide=lambda context: _decision(),
+        candles=_bars(),
+        price=3851.04,
+        notify=notes.append,
+    )
+    detail = json.loads(store.closed_trades(limit=1)[0]["detail"])
+    assert detail["pnl_usd"] == 17.5
+    assert detail["quote_pnl"] == 20.46
+    assert detail["pnl_source"] == "balance"
+    assert detail["result"] == "win"
+    assert any("pnl 17.5 from balance, quote 3851.04" in note for note in notes)
+    assert store.get("cash_balance") == "117.50"
+    assert store.realized_loss_usd(NOW.date()) == 0
 
 
 def test_pending_limit_is_stored(tmp_path):
@@ -816,16 +893,13 @@ def test_timeout_retries_once_then_grok_names_the_decision():
         on_fallback=notes.append,
     )
     assert models == [
-        "gemini-3.6-flash",
-        "gemini-3.6-flash",
         "gemini-4-hydrogen",
         "gemini-4-hydrogen",
     ]
     assert grok_calls["n"] == 1
-    assert waits == [20.0, 20.0]
+    assert waits == [20.0]
     assert decision.action == "none"
     assert notes == [
-        "gemini-3.6-flash failed twice. Last error: read timeout.\n"
         "gemini-4-hydrogen failed twice. Last error: read timeout.\n"
         "grok-4.7:\nleave the book\nflat"
     ]
@@ -855,43 +929,16 @@ def test_rate_limit_moves_to_the_next_model_then_grok():
         grok_post=lambda _payload: {"choices": [{"message": {"content": text}}]},
         on_fallback=notes.append,
     )
-    assert models == ["gemini-3.6-flash", "gemini-4-hydrogen"]
+    assert models == ["gemini-4-hydrogen"]
     assert waits == []
     assert decision.action == "pending"
     assert notes == [
-        "gemini-3.6-flash failed once. Last error: 429 Too Many Requests.\n"
         "gemini-4-hydrogen failed once. Last error: 429 Too Many Requests.\n"
         "grok-4.7:\n"
         "pending sell 3924.0\n"
         "SL 3935.0 TP 3900.0\n"
         "manage cancel 103\n"
         "sell the resistance"
-    ]
-
-
-def test_hydrogen_decides_after_flash_is_rate_limited():
-    models: list[str] = []
-    notes: list[str] = []
-
-    def post(payload):
-        models.append(payload["model"])
-        if payload["model"] == "gemini-3.6-flash":
-            raise RuntimeError("429 Too Many Requests")
-        return _gemini_body()
-
-    decision = decide(
-        Settings(gemini_api_key="test", grok_api_key="test"),
-        {},
-        pause=lambda _seconds: None,
-        post=post,
-        grok_post=lambda _payload: (_ for _ in ()).throw(AssertionError("grok should not run")),
-        on_fallback=notes.append,
-    )
-    assert models == ["gemini-3.6-flash", "gemini-4-hydrogen"]
-    assert decision.action == "none"
-    assert notes == [
-        "gemini-3.6-flash failed once. Last error: 429 Too Many Requests.\n"
-        "gemini-4-hydrogen:\nleave the book\nflat"
     ]
 
 
@@ -925,7 +972,7 @@ def test_both_models_fail_with_a_short_note():
     message = str(caught.value)
     assert "SECRET" not in message
     assert "https://" not in message
-    assert "gemini-3.6-flash failed twice. Last error: 503 for url ''." in message
+    assert "gemini-3.6-flash" not in message
     assert "gemini-4-hydrogen failed twice. Last error: 503 for url ''." in message
     assert "grok-4.7 failed. Last error: read timeout." in message
     assert message.endswith("No decision this check.")
@@ -980,15 +1027,13 @@ def test_grok_key_accepts_either_env_name(monkeypatch):
     monkeypatch.delenv("XAI_API_KEY", raising=False)
     monkeypatch.delenv("GROK_MODEL", raising=False)
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
-    monkeypatch.delenv("GEMINI_FALLBACK_MODEL", raising=False)
     monkeypatch.delenv("GEMINI_ATTEMPTS", raising=False)
     monkeypatch.setenv("GROK_API_KEY", "from-grok")
     monkeypatch.setenv("GEMINI_API_KEY", "present")
     settings = Settings.from_env()
     assert settings.grok_api_key == "from-grok"
     assert settings.grok_model == "grok-4.7"
-    assert settings.gemini_model == "gemini-3.6-flash"
-    assert settings.gemini_fallback_model == "gemini-4-hydrogen"
+    assert settings.gemini_model == "gemini-4-hydrogen"
     assert settings.gemini_attempts == 3
     assert settings.grok_timeout_sec == 180.0
     monkeypatch.setenv("XAI_API_KEY", "from-xai")

@@ -62,6 +62,29 @@ def test_pending_orders_come_from_the_orders_list():
     assert http.gets[0][1]["account_id"] == "7"
 
 
+def test_positions_include_the_account_balance():
+    http = _Http(
+        {
+            "success": True,
+            "positions": [{"position_id": "1"}],
+            "balance": 250.5,
+            "currency": "usd",
+        }
+    )
+    book = _broker(http).describe_book()
+    assert book["positions"] == [{"position_id": "1"}]
+    assert book["balance"] == 250.5
+    assert book["currency"] == "USD"
+    assert http.gets[0][0] == "http://factor/api/positions"
+    assert http.gets[0][1]["account_id"] == "7"
+
+
+def test_a_failed_book_does_not_look_flat():
+    http = _Http({"success": False, "positions": [], "balance": None, "message": "socket down"})
+    with pytest.raises(RuntimeError, match="socket down"):
+        _broker(http).describe_book()
+
+
 def test_a_failed_pending_list_raises():
     http = _Http({"success": False, "orders": [], "message": "down"})
     with pytest.raises(RuntimeError, match="down"):

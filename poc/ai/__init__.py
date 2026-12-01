@@ -1,1 +1,1 @@
-"""Decision client. Gemini Flash, then gemini-4-hydrogen, then Grok."""
+"""Decision client. gemini-4-hydrogen, then Grok."""

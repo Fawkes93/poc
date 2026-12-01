@@ -1,6 +1,6 @@
-"""Gemini Flash twice, then gemini-4-hydrogen twice, then Grok once.
+"""gemini-4-hydrogen twice, then Grok once.
 
-A 429 moves to the next model. A timeout or a 503 waits 20 seconds and retries.
+A 429 stops the Gemini tries. A timeout or a 503 waits 20 seconds and retries.
 """
 
 from __future__ import annotations
@@ -392,28 +392,22 @@ def decide(
     grok_post: Callable[..., Any] | None = None,
     on_fallback: Callable[[str], None] | None = None,
 ) -> Decision:
-    """Flash twice, then gemini-4-hydrogen twice, then Grok once.
+    """gemini-4-hydrogen twice, then Grok once.
 
-    A 429 skips the rest of that model. A timeout or a 503 waits 20 seconds and uses the second try.
+    A 429 skips the second Gemini try. A timeout or a 503 waits 20 seconds and uses it.
     """
     if not settings.gemini_api_key:
         raise RuntimeError("missing GEMINI_API_KEY")
     wait = pause or time.sleep
     failed: list[str] = []
-    models = [settings.gemini_model]
-    fallback = settings.gemini_fallback_model
-    if fallback and fallback != settings.gemini_model:
-        models.append(fallback)
-    for model in models:
-        decision, attempts, exc = _try_model(
-            settings, context, model, post=post, wait=wait, tries=2
-        )
-        if exc is None:
-            assert decision is not None
-            if failed and on_fallback is not None:
-                on_fallback(_fallback_note(failed, model, decision))
-            return decision
-        failed.append(f"{model} failed {_times(attempts)}. Last error: {short_reason(exc)}.")
+    model = settings.gemini_model
+    decision, attempts, exc = _try_model(
+        settings, context, model, post=post, wait=wait, tries=2
+    )
+    if exc is None:
+        assert decision is not None
+        return decision
+    failed.append(f"{model} failed {_times(attempts)}. Last error: {short_reason(exc)}.")
     note = "\n".join(failed)
     try:
         decision = _call_grok(settings, context, post=grok_post)

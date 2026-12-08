@@ -1,6 +1,7 @@
-"""gemini-4-hydrogen twice, then Grok once.
+"""DeepSeek Flash twice, then gemini-4-hydrogen twice, then Grok once.
 
-A 429 stops the Gemini tries. A timeout or a 503 waits 20 seconds and retries.
+A missing DeepSeek key skips that model. A 429 stops that model's tries.
+A timeout or a 503 waits 20 seconds and retries.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from poc.config import Settings
 from poc.models import Decision
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
 GROK_URL = "https://api.x.ai/v1/chat/completions"
 _RETRY_WAIT_SEC = 20.0
 _URL = re.compile(r"https?://[^\s'\"]+")
@@ -263,9 +265,13 @@ def _decision_from_text(text: str) -> Decision:
     return Decision.model_validate(extract_json_object(text))
 
 
-def _gemini_payload(context: dict[str, Any]) -> dict[str, Any]:
+def _instructions(settings: Settings) -> str:
+    return system_prompt(settings.broker_symbol, settings.label, settings.session)
+
+
+def _gemini_payload(settings: Settings, context: dict[str, Any]) -> dict[str, Any]:
     return {
-        "systemInstruction": {"parts": [{"text": system_prompt()}]},
+        "systemInstruction": {"parts": [{"text": _instructions(settings)}]},
         "contents": [
             {
                 "role": "user",
@@ -284,7 +290,7 @@ def _grok_payload(settings: Settings, context: dict[str, Any]) -> dict[str, Any]
     return {
         "model": settings.grok_model,
         "messages": [
-            {"role": "system", "content": system_prompt()},
+            {"role": "system", "content": _instructions(settings)},
             {"role": "user", "content": json.dumps(context, default=str)},
         ],
         "response_format": {
@@ -305,7 +311,7 @@ def _call_gemini_once(
     *,
     post: Callable[..., Any] | None,
 ) -> Decision:
-    payload = _gemini_payload(context)
+    payload = _gemini_payload(settings, context)
     if post is not None:
         body = post({**payload, "model": model})
     else:
@@ -325,12 +331,9 @@ def _call_gemini_once(
     return _decision_from_text(gemini_text(body))
 
 
-def _try_model(
-    settings: Settings,
-    context: dict[str, Any],
-    model: str,
+def _try_calls(
+    call: Callable[[], Decision],
     *,
-    post: Callable[..., Any] | None,
     wait: Callable[[float], None],
     tries: int,
 ) -> tuple[Decision | None, int, Exception | None]:
@@ -340,7 +343,7 @@ def _try_model(
     while attempts < tries:
         attempts += 1
         try:
-            return _call_gemini_once(settings, context, model, post=post), attempts, None
+            return call(), attempts, None
         except Exception as exc:
             last = exc
             if attempts < tries and _retryable(exc):
@@ -351,8 +354,64 @@ def _try_model(
     return None, attempts, last
 
 
+def _try_model(
+    settings: Settings,
+    context: dict[str, Any],
+    model: str,
+    *,
+    post: Callable[..., Any] | None,
+    wait: Callable[[float], None],
+    tries: int,
+) -> tuple[Decision | None, int, Exception | None]:
+    return _try_calls(
+        lambda: _call_gemini_once(settings, context, model, post=post),
+        wait=wait,
+        tries=tries,
+    )
+
+
 def _fallback_note(failed: list[str], model: str, decision: Decision) -> str:
     return "\n".join(failed) + f"\n{model}:\n{_decision_text(decision)}"
+
+
+def _deepseek_payload(settings: Settings, context: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "model": settings.deepseek_model,
+        "messages": [
+            {"role": "system", "content": _instructions(settings)},
+            {"role": "user", "content": json.dumps(context, default=str)},
+        ],
+        "response_format": {"type": "json_object"},
+        "thinking": {"type": "disabled"},
+    }
+
+
+def _call_deepseek(
+    settings: Settings,
+    context: dict[str, Any],
+    *,
+    post: Callable[..., Any] | None,
+) -> Decision:
+    if post is None and not settings.deepseek_api_key:
+        raise RuntimeError("missing DEEPSEEK_API_KEY")
+    payload = _deepseek_payload(settings, context)
+    if post is not None:
+        body = post(payload)
+    else:
+        response = httpx.post(
+            DEEPSEEK_URL,
+            json=payload,
+            headers={
+                "Authorization": f"Bearer {settings.deepseek_api_key}",
+                "Content-Type": "application/json",
+            },
+            timeout=settings.ai_timeout_sec,
+        )
+        response.raise_for_status()
+        body = response.json()
+    if not isinstance(body, dict):
+        raise ValueError("deepseek returned a non-object")
+    return _decision_from_text(grok_text(body))
 
 
 def _call_grok(
@@ -389,23 +448,40 @@ def decide(
     *,
     pause: Callable[[float], None] | None = None,
     post: Callable[..., Any] | None = None,
+    deepseek_post: Callable[..., Any] | None = None,
     grok_post: Callable[..., Any] | None = None,
     on_fallback: Callable[[str], None] | None = None,
 ) -> Decision:
-    """gemini-4-hydrogen twice, then Grok once.
+    """DeepSeek Flash twice, then gemini-4-hydrogen twice, then Grok once.
 
-    A 429 skips the second Gemini try. A timeout or a 503 waits 20 seconds and uses it.
+    A missing DeepSeek key skips that model. A 429 skips the rest of that model.
+    A timeout or a 503 waits 20 seconds and uses the second try.
     """
     if not settings.gemini_api_key:
         raise RuntimeError("missing GEMINI_API_KEY")
     wait = pause or time.sleep
     failed: list[str] = []
+    if settings.deepseek_api_key:
+        deepseek_model = settings.deepseek_model
+        decision, attempts, exc = _try_calls(
+            lambda: _call_deepseek(settings, context, post=deepseek_post),
+            wait=wait,
+            tries=2,
+        )
+        if exc is None:
+            assert decision is not None
+            return decision
+        failed.append(
+            f"{deepseek_model} failed {_times(attempts)}. Last error: {short_reason(exc)}."
+        )
     model = settings.gemini_model
     decision, attempts, exc = _try_model(
         settings, context, model, post=post, wait=wait, tries=2
     )
     if exc is None:
         assert decision is not None
+        if failed and on_fallback is not None:
+            on_fallback(_fallback_note(failed, model, decision))
         return decision
     failed.append(f"{model} failed {_times(attempts)}. Last error: {short_reason(exc)}.")
     note = "\n".join(failed)

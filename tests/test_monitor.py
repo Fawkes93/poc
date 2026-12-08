@@ -107,6 +107,67 @@ def test_log_page_is_dark_and_light_keeps_the_filters(tmp_path):
         monitor.shutdown()
 
 
+def test_each_pair_has_its_own_chart_and_log(tmp_path):
+    from poc.market import Bar
+
+    opened = datetime(2026, 12, 4, 10, tzinfo=timezone.utc)
+    gold = Store(tmp_path / "gold.sqlite")
+    euro = Store(tmp_path / "euro.sqlite")
+    gold.save_bars([Bar(opened, 2390, 2405, 2380, 2400, tick_count=10)])
+    gold.log(
+        "info",
+        "cycle",
+        json.dumps(
+            {
+                "price": 2400,
+                "prior": {"poc": 2390, "vah": 2410, "val": 2370},
+                "nearest_support": 2360,
+            }
+        ),
+    )
+    gold.set_alerts([{"price": 2412.5, "type": "resistance"}])
+    gold.log("info", "quote", "gold quote")
+    euro.save_bars([Bar(opened, 1.08, 1.081, 1.079, 1.0805, tick_count=10)])
+    euro.log(
+        "info",
+        "cycle",
+        json.dumps({"price": 1.0805, "prior": {"poc": 1.075, "vah": 1.09, "val": 1.06}}),
+    )
+    euro.log("warn", "quote", "euro quote")
+
+    monitor = start_monitor(
+        Settings(log_http=True, log_http_host="127.0.0.1", log_http_port=0),
+        gold,
+        [("XAUUSD", gold), ("EURUSD", euro)],
+    )
+    assert monitor is not None
+    try:
+        page = urlopen(monitor.url).read().decode()
+        assert page.index("<h2>XAUUSD</h2>") < page.index("gold quote")
+        assert page.index("gold quote") < page.index("<h2>EURUSD</h2>")
+        assert page.index("<h2>EURUSD</h2>") < page.index("euro quote")
+        assert "prior POC 2390.00" in page
+        assert "alert resistance 2412.50" in page
+        assert "prior POC 1.07500" in page
+        assert "lightweight-charts" in page
+        assert "height:840" in page
+        assert 'href="/?pair=XAUUSD"' in page
+        assert 'href="/?pair=EURUSD"' in page
+        assert '<section id="EURUSD" hidden>' in page
+        euro = urlopen(monitor.url + "?pair=EURUSD").read().decode()
+        assert '<section id="XAUUSD" hidden>' in euro
+        assert '<section id="EURUSD">' in euro
+        assert 'href="/?pair=EURUSD"' in euro
+        with urlopen(monitor.url + "chart.json") as response:
+            charts = json.load(response)
+        assert [item["symbol"] for item in charts] == ["XAUUSD", "EURUSD"]
+        assert charts[0]["candles"][0]["close"] == 2400
+        assert any(line["title"] == "prior POC" and line["price"] == 2390 for line in charts[0]["lines"])
+        assert any(line["title"] == "prior POC" and line["price"] == 1.075 for line in charts[1]["lines"])
+    finally:
+        monitor.shutdown()
+
+
 def test_log_server_stays_off_when_disabled(tmp_path):
     store = Store(tmp_path / "poc.sqlite")
     assert start_monitor(Settings(log_http=False), store) is None

@@ -20,12 +20,13 @@ class Zone:
     sources: list[str] = field(default_factory=list)
     kind: str = "mid"
     distance: float = 0.0
+    digits: int = 2
 
     def view(self) -> dict:
         return {
-            "price": round(self.price, 2),
+            "price": round(self.price, self.digits),
             "kind": self.kind,
-            "distance": round(self.distance, 2),
+            "distance": round(self.distance, self.digits),
             "sources": self.sources[:4],
         }
 
@@ -57,16 +58,17 @@ def cluster(levels: Sequence[Level], width: float) -> list[Zone]:
     return zones
 
 
-def annotate(zones: Sequence[Zone], price: float) -> list[Zone]:
+def annotate(zones: Sequence[Zone], price: float, digits: int = 2) -> list[Zone]:
     out: list[Zone] = []
     for zone in zones:
         kind = "support" if zone.price < price else "resistance" if zone.price > price else "mid"
         out.append(
             Zone(
-                price=round(zone.price, 2),
+                price=round(zone.price, digits),
                 sources=list(zone.sources),
                 kind=kind,
-                distance=round(abs(zone.price - price), 2),
+                distance=round(abs(zone.price - price), digits),
+                digits=digits,
             )
         )
     return out
@@ -80,7 +82,7 @@ def nearest(zones: Sequence[Zone], price: float) -> tuple[Zone | None, Zone | No
     return near_support, near_resistance
 
 
-def build_levels(bars: Sequence[Bar], now, price: float, width: float) -> dict:
+def build_levels(bars: Sequence[Bar], now, price: float, width: float, digits: int = 2) -> dict:
     hourly = completed_before(aggregate(bars, 60), now, 60)
     h4 = completed_before(aggregate(bars, 240), now, 240)
     daily = completed_before(aggregate(bars, TF_D1), now, TF_D1)
@@ -89,7 +91,7 @@ def build_levels(bars: Sequence[Bar], now, price: float, width: float) -> dict:
     found.extend(swings(hourly, "h1"))
     found.extend(swings(h4, "h4"))
     found.extend(swings(daily, "d1"))
-    zones = annotate(cluster(found, width), price)
+    zones = annotate(cluster(found, width), price, digits)
     zones.sort(key=lambda zone: zone.distance)
     support, resistance = nearest(zones, price)
     prior_day = daily[-1] if daily else None
@@ -104,8 +106,8 @@ def build_levels(bars: Sequence[Bar], now, price: float, width: float) -> dict:
         "zones": [zone.view() for zone in zones[:8]],
         "prior_day": None
         if prior_day is None
-        else {"high": round(prior_day.high, 2), "low": round(prior_day.low, 2)},
+        else {"high": round(prior_day.high, digits), "low": round(prior_day.low, digits)},
         "prior_week_range": None
         if prior_week is None
-        else {"high": round(prior_week.high, 2), "low": round(prior_week.low, 2)},
+        else {"high": round(prior_week.high, digits), "low": round(prior_week.low, digits)},
     }

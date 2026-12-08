@@ -3,8 +3,16 @@
 from datetime import datetime, timezone
 
 from poc.config import Settings
-from poc.scheduler import crossed, next_check, poll_price_alerts
+from poc.scheduler import crossed, hourly_job, next_check, poll_price_alerts
 from poc.store import Store
+
+
+def test_a_late_hour_still_runs_once():
+    job = hourly_job(5)
+    assert job["minute"] == 5
+    assert job["misfire_grace_time"] is None
+    assert job["coalesce"] is True
+    assert job["max_instances"] == 1
 
 
 def test_next_check_is_every_hour_at_minute_five():

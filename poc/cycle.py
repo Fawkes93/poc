@@ -17,10 +17,20 @@ from poc.history import sync_bars
 from poc.config import Settings
 from poc.levels import build_levels
 from poc.market import as_utc, session_name, weekend_closed
+from poc.symbols import positions_for_symbol
 from poc.models import Decision, ManageItem
 from poc.profile import build_profile, developing_week, previous_week, with_location
 from poc.quote import latest_price, spot_quote
-from poc.risk import cash_pnl, check_entry, check_manage, entry_block, order_volume, pnl_result, pnl_usd
+from poc.risk import (
+    cash_pnl,
+    check_entry,
+    check_manage,
+    entry_block,
+    order_volume,
+    pnl_result,
+    pnl_usd,
+    price_move,
+)
 from poc.store import Store
 
 _LOCK = threading.Lock()
@@ -89,18 +99,26 @@ def _public_position(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _alerts_from(decision: Decision, price: float, limit: int) -> list[dict[str, Any]]:
+def _alerts_from(
+    decision: Decision,
+    price: float,
+    limit: int,
+    contract: float,
+    digits: int,
+) -> list[dict[str, Any]]:
+    near = price_move(contract, 1.0)
+    gap = price_move(contract, 0.5)
     kept: list[dict[str, Any]] = []
     seen: list[float] = []
     for level in decision.alert_levels:
         if len(kept) >= limit:
             break
-        if abs(level.price - price) < 1:
+        if abs(level.price - price) < near:
             continue
-        if any(abs(level.price - previous) < 0.5 for previous in seen):
+        if any(abs(level.price - previous) < gap for previous in seen):
             continue
         seen.append(level.price)
-        kept.append({"price": round(level.price, 2), "type": level.type})
+        kept.append({"price": round(level.price, digits), "type": level.type})
     return kept
 
 
@@ -201,8 +219,9 @@ def _profile_bars(
 
 def _load_book(
     factor: Any,
+    settings: Settings,
 ) -> tuple[list[dict[str, Any]] | None, float | None, str | None, str | None]:
-    """Positions, balance, currency, and an error. Balance is deposit cash, not equity."""
+    """Positions for this pair, plus balance and currency. Balance is deposit cash, not equity."""
     try:
         if hasattr(factor, "describe_book"):
             book = factor.describe_book()
@@ -216,15 +235,15 @@ def _load_book(
     if not isinstance(rows, list):
         return None, None, None, "positions payload was not a list"
     return (
-        [row for row in rows if isinstance(row, dict)],
+        positions_for_symbol(rows, settings.broker_symbol),
         _number(book.get("balance")),
         _currency(book.get("currency")),
         None,
     )
 
 
-def _load_positions(factor: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
-    positions, _balance, _currency_code, error = _load_book(factor)
+def _load_positions(factor: Any, settings: Settings) -> tuple[list[dict[str, Any]] | None, str | None]:
+    positions, _balance, _currency_code, error = _load_book(factor, settings)
     return positions, error
 
 
@@ -558,10 +577,10 @@ def _heartbeat_text(
 
 
 def status_text(settings: Settings, store: Store, factor: Any) -> str:
-    positions, error = _load_positions(factor)
+    positions, error = _load_positions(factor, settings)
     pending = store.pending()
     lines = [
-        f"trading {settings.trading_enabled} mode {settings.factor_mode} label {settings.label}",
+        f"{settings.broker_symbol} mode {settings.factor_mode} label {settings.label}",
         f"halted {store.get('halted', '0') == '1'}",
         f"last result {_last_result(store)}",
         f"pending {pending or 'none'}",
@@ -596,7 +615,7 @@ def flatten(settings: Settings, store: Store, factor: Any) -> str:
     """Close POC positions and cancel the working pending order."""
     lines: list[str] = []
     run_id = uuid4().hex
-    positions, balance, currency, error = _load_book(factor)
+    positions, balance, currency, error = _load_book(factor, settings)
     if error:
         store.error(error, run_id=run_id)
         lines.append(f"positions {error}")
@@ -624,7 +643,7 @@ def flatten(settings: Settings, store: Store, factor: Any) -> str:
                     position_id=position_id,
                     side=row.get("side"),
                 )
-        _, after, after_currency, after_error = _load_book(factor)
+        _, after, after_currency, after_error = _load_book(factor, settings)
         taken = None if after_error else cash_pnl(balance, after, len(closed_rows), after_currency or currency)
         for row in closed_rows:
             _record_close(
@@ -679,6 +698,8 @@ def run_cycle(
     price: float | None = None,
     notify: Callable[[str], None] | None = None,
 ) -> CycleResult:
+    if store.get("halted", "0") == "1":
+        return CycleResult(message="halted")
     if not _LOCK.acquire(blocking=False):
         return CycleResult(busy=True, message="busy")
     now = as_utc(now or datetime.now(timezone.utc))
@@ -763,10 +784,25 @@ def _run(
         profile_bars, profile_source = _profile_bars(factor, settings, store, now, candles)
     else:
         profile_bars, profile_source = candles, candle_source
-    prior = with_location(build_profile(profile_bars, week_start, week_end), price)
-    developing = with_location(build_profile(profile_bars, dev_start, dev_end), price)
-    levels = build_levels(candles, now, price, settings.sr_cluster_usd)
-    positions, balance, currency, position_error = _load_book(factor)
+    band = price_move(settings.oz_per_lot, 2.0)
+    prior = with_location(
+        build_profile(profile_bars, week_start, week_end, settings.digits),
+        price,
+        band,
+    )
+    developing = with_location(
+        build_profile(profile_bars, dev_start, dev_end, settings.digits),
+        price,
+        band,
+    )
+    levels = build_levels(
+        candles,
+        now,
+        price,
+        price_move(settings.oz_per_lot, settings.sr_cluster_usd),
+        settings.digits,
+    )
+    positions, balance, currency, position_error = _load_book(factor, settings)
     if position_error:
         store.error(position_error, run_id=run_id)
         store.log("error", "positions", position_error)
@@ -782,7 +818,7 @@ def _run(
             balance=balance,
             currency=currency,
         )
-        positions, balance, currency, position_error = _load_book(factor)
+        positions, balance, currency, position_error = _load_book(factor, settings)
         if not position_error:
             _remember_cash(store, balance, currency)
     pending = store.pending()
@@ -800,6 +836,9 @@ def _run(
             "prior": prior.view(),
             "developing": developing.view(),
             "trend": levels["trend"],
+            "nearest_support": levels["nearest_support"],
+            "nearest_resistance": levels["nearest_resistance"],
+            "zones": levels["zones"],
             "balance": balance,
             "currency": currency,
         },
@@ -828,9 +867,10 @@ def _run(
 
     context = {
         "now": _iso(now),
-        "session": session_name(now),
+        "symbol": settings.broker_symbol,
+        "session": session_name(now, settings.session),
         "weekend": False,
-        "market_open": session_name(now) != "closed",
+        "market_open": session_name(now, settings.session) != "closed",
         "price": price,
         "bid": price if bid is None else bid,
         "ask": price if ask is None else ask,
@@ -850,6 +890,7 @@ def _run(
         "halted": halted,
         "max_loss_usd": settings.max_loss_usd,
         "min_stop_usd": settings.min_stop_usd,
+        "min_stop_distance": price_move(settings.oz_per_lot, settings.min_stop_usd),
         "min_rr": settings.min_rr,
         "balance": balance,
         "volume_lots": order_volume(settings, balance, currency)[0],
@@ -865,7 +906,9 @@ def _run(
     chooser = decide or _choose
     decision = chooser(context)
     store.comment(run_id, "model", decision.reasoning or decision.action)
-    store.set_alerts(_alerts_from(decision, price, settings.max_alerts))
+    store.set_alerts(
+        _alerts_from(decision, price, settings.max_alerts, settings.oz_per_lot, settings.digits)
+    )
 
     cancelling = _cancel_pending(
         settings, store, factor, decision, pending, run_id, notify, now
@@ -877,7 +920,7 @@ def _run(
         settings, store, factor, decision, positions or [], run_id, notify, price
     )
     if positions is not None:
-        positions, balance, currency, position_error = _load_book(factor)
+        positions, balance, currency, position_error = _load_book(factor, settings)
 
     block = entry_block(
         halted=halted,
@@ -1045,7 +1088,7 @@ def _manage_positions(
         if item.action == "cancel":
             continue
         position = by_id.get(item.position_id)
-        ok, reason, send = check_manage(item, position, trading_enabled=settings.trading_enabled)
+        ok, reason, send = check_manage(item, position)
         if not ok:
             notes.append(reason or "manage_rejected")
             continue

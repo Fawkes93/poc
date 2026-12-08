@@ -83,9 +83,16 @@ def weekend_closed(now: datetime) -> bool:
     return weekday == 4 and minutes >= 21 * 60
 
 
-def session_name(now: datetime) -> str:
+def market_open(now: datetime, session: str = "gold") -> bool:
+    """Gold keeps the daily 21:00–22:00 UTC break. Forex is open through that hour."""
+    if session == "fx":
+        return not weekend_closed(now)
+    return gold_market_open(now)
+
+
+def session_name(now: datetime, session: str = "gold") -> str:
     now = as_utc(now)
-    if not gold_market_open(now):
+    if not market_open(now, session):
         return "closed"
     if now.weekday() == 6:
         return "asia"

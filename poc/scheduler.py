@@ -5,7 +5,18 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from poc.market import as_utc, gold_market_open
+from poc.market import as_utc, market_open
+
+
+def hourly_job(minute: int) -> dict[str, Any]:
+    """Cron options for the hourly check. A late start still runs that hour once."""
+    return {
+        "hour": "*",
+        "minute": minute,
+        "misfire_grace_time": None,
+        "coalesce": True,
+        "max_instances": 1,
+    }
 
 
 def next_check(now: datetime, minute: int = 5) -> datetime:
@@ -32,7 +43,7 @@ def poll_price_alerts(
 ) -> bool:
     """Run one cycle when the live price crosses an alert the model left."""
     now = as_utc(now or datetime.now(timezone.utc))
-    if not gold_market_open(now):
+    if not market_open(now, settings.session):
         return False
     last = state.get("last_alert_at")
     if (

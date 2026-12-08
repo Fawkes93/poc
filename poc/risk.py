@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from poc.config import Settings
-from poc.market import gold_market_open, weekend_closed
+from poc.market import market_open, weekend_closed
 from poc.models import Decision, ManageItem
 
 
@@ -29,8 +29,22 @@ def pending_order_type(side: str, entry: float, price: float) -> str:
     return "limit" if entry > price else "stop"
 
 
+def reward_floor(min_rr: float) -> float:
+    """Reward must be at least the risk. A higher MIN_RR still applies."""
+    if min_rr < 1.0:
+        return 1.0
+    return min_rr
+
+
 def loss_usd(entry: float, stop: float, volume: float, oz_per_lot: float) -> float:
     return abs(entry - stop) * volume * oz_per_lot
+
+
+def price_move(contract: float, usd: float) -> float:
+    """Price distance that risks `usd` at 0.01 lot. Gold's contract of 100 leaves the number unchanged."""
+    if contract <= 0:
+        return usd
+    return usd * 100.0 / contract
 
 
 def allowed_loss(settings: Settings, volume: float) -> float:
@@ -125,15 +139,13 @@ def check_entry(
 ) -> Check:
     if decision.action == "none":
         return Check(False, "no_trade")
-    if not settings.trading_enabled:
-        return Check(False, "trading_disabled")
     if not profile_ready:
         return Check(False, "no_profile")
     if decision.side not in {"buy", "sell"}:
         return Check(False, "bad_side")
     if weekend_closed(now):
         return Check(False, "market_closed")
-    if decision.action == "market" and not gold_market_open(now):
+    if decision.action == "market" and not market_open(now, settings.session):
         return Check(False, "market_closed")
     if decision.action == "pending" and decision.entry_price is None:
         return Check(False, "missing_entry")
@@ -149,7 +161,7 @@ def check_entry(
     entry = price if decision.action == "market" else float(decision.entry_price)  # type: ignore[arg-type]
     stop = float(decision.stop_loss)
     target = float(decision.take_profit)
-    if abs(entry - price) > settings.max_entry_distance:
+    if abs(entry - price) > price_move(settings.oz_per_lot, settings.max_entry_distance):
         return Check(False, "entry_far")
     if decision.side == "buy":
         risk = entry - stop
@@ -159,7 +171,7 @@ def check_entry(
         reward = entry - target
     if risk <= 0 or reward <= 0:
         return Check(False, "stop_side")
-    if risk < settings.min_stop_usd:
+    if loss_usd(entry, stop, 0.01, settings.oz_per_lot) + 1e-9 < settings.min_stop_usd:
         return Check(False, "stop_too_tight")
     volume, volume_reason = order_volume(settings, balance, currency)
     if volume_reason or volume is None:
@@ -169,7 +181,7 @@ def check_entry(
         return Check(False, "loss_cap")
     if balance is not None and loss > float(balance) + 1e-9:
         return Check(False, "balance_risk")
-    if reward / risk < settings.min_rr:
+    if reward / risk < reward_floor(settings.min_rr):
         return Check(False, "rr")
     order_type = "market" if decision.action == "market" else pending_order_type(decision.side, entry, price)
     return Check(
@@ -194,12 +206,10 @@ def widens(side: str, current: object, new_sl: float) -> bool:
     return new_sl > old
 
 
-def check_manage(item: ManageItem, position: dict[str, Any] | None, *, trading_enabled: bool) -> tuple[bool, str | None, bool]:
+def check_manage(item: ManageItem, position: dict[str, Any] | None) -> tuple[bool, str | None, bool]:
     """Return ok, reason, and whether the action should be sent."""
     if item.action == "leave":
         return True, None, False
-    if not trading_enabled and item.action != "close":
-        return False, "trading_disabled", False
     if position is None:
         return False, "unknown_position", False
     if item.action == "close":

@@ -91,7 +91,7 @@ def test_order_size_follows_the_balance_and_drops_when_it_does(tmp_path):
         factor.balance = balance
         factor.currency = "USD"
         result = run_cycle(
-            settings=Settings(trading_enabled=True),
+            settings=Settings(),
             store=_store(tmp_path / str(balance)),
             factor=factor,
             now=NOW,
@@ -139,7 +139,7 @@ def test_flat_book_can_trade_again_and_the_close_is_a_result(tmp_path):
         return decision
 
     first = run_cycle(
-        settings=Settings(trading_enabled=True),
+        settings=Settings(),
         store=store,
         factor=factor,
         now=NOW,
@@ -153,7 +153,7 @@ def test_flat_book_can_trade_again_and_the_close_is_a_result(tmp_path):
     assert seen[0]["recent_trades"] == []
     assert seen[0]["active_trade"] is False
     still_open = run_cycle(
-        settings=Settings(trading_enabled=True),
+        settings=Settings(),
         store=store,
         factor=factor,
         now=NOW + timedelta(hours=1),
@@ -165,7 +165,7 @@ def test_flat_book_can_trade_again_and_the_close_is_a_result(tmp_path):
     assert seen[1]["active_trade"] is True
     factor.positions.clear()
     second = run_cycle(
-        settings=Settings(trading_enabled=True),
+        settings=Settings(),
         store=store,
         factor=factor,
         now=NOW + timedelta(hours=2),
@@ -236,7 +236,7 @@ def test_ctrader_quote_buys_the_ask_and_sells_the_bid(tmp_path):
     buy_broker = Quoted()
     seen: list[dict] = []
     run_cycle(
-        settings=Settings(trading_enabled=True),
+        settings=Settings(),
         store=buy_book,
         factor=buy_broker,
         now=NOW,
@@ -257,7 +257,7 @@ def test_ctrader_quote_buys_the_ask_and_sells_the_bid(tmp_path):
 
     sell_broker = Quoted()
     run_cycle(
-        settings=Settings(trading_enabled=True),
+        settings=Settings(),
         store=_store(tmp_path),
         factor=sell_broker,
         now=NOW,
@@ -375,7 +375,7 @@ def test_notes_name_the_ctrader_order(tmp_path):
         reasoning="sell the level",
     )
     run_cycle(
-        settings=Settings(trading_enabled=True),
+        settings=Settings(),
         store=store,
         factor=factor,
         now=NOW,
@@ -488,7 +488,7 @@ def test_pending_limit_is_stored(tmp_path):
         reasoning="wait for value",
     )
     result = run_cycle(
-        settings=Settings(trading_enabled=True),
+        settings=Settings(),
         store=store,
         factor=factor,
         now=NOW,
@@ -533,7 +533,7 @@ def test_missing_pending_order_is_cleared_and_a_new_one_can_be_placed(tmp_path):
         manage_existing=[{"position_id": "1038604245", "action": "cancel"}],
     )
     result = run_cycle(
-        settings=Settings(trading_enabled=True),
+        settings=Settings(),
         store=store,
         factor=factor,
         now=NOW,
@@ -610,7 +610,7 @@ def test_todays_loss_blocks_the_next_entry(tmp_path):
     _close_pnl(store, NOW, -25)
     factor = StubBroker()
     result = run_cycle(
-        settings=Settings(trading_enabled=True),
+        settings=Settings(),
         store=store,
         factor=factor,
         now=NOW,
@@ -628,7 +628,7 @@ def test_a_win_does_not_offset_the_daily_loss(tmp_path):
     _close_pnl(store, NOW, 40)
     factor = StubBroker()
     result = run_cycle(
-        settings=Settings(trading_enabled=True),
+        settings=Settings(),
         store=store,
         factor=factor,
         now=NOW,
@@ -645,7 +645,7 @@ def test_yesterdays_loss_does_not_count(tmp_path):
     _close_pnl(store, NOW - timedelta(days=1), -40)
     factor = StubBroker()
     result = run_cycle(
-        settings=Settings(trading_enabled=True),
+        settings=Settings(),
         store=store,
         factor=factor,
         now=NOW,
@@ -767,7 +767,7 @@ def test_a_gone_pending_order_can_be_replaced(tmp_path):
     store.set_pending(_stored_pending())
     factor = _Listing([])
     result = run_cycle(
-        settings=Settings(trading_enabled=True),
+        settings=Settings(),
         store=store,
         factor=factor,
         now=NOW,
@@ -792,7 +792,7 @@ def test_a_failed_pending_list_keeps_the_order(tmp_path):
     store.set_pending(_stored_pending())
     factor = _Listing([], fail=True)
     result = run_cycle(
-        settings=Settings(trading_enabled=True),
+        settings=Settings(),
         store=store,
         factor=factor,
         now=NOW,
@@ -808,6 +808,24 @@ def test_a_failed_pending_list_keeps_the_order(tmp_path):
             "SELECT event FROM logs WHERE event = 'pending_orders'"
         ).fetchone()
     assert row is not None
+
+
+def test_a_halted_pair_skips_the_cycle(tmp_path):
+    store = _store(tmp_path)
+    store.set("halted", "1")
+    called = []
+    result = run_cycle(
+        settings=Settings(),
+        store=store,
+        factor=StubBroker(),
+        now=NOW,
+        decide=lambda context: called.append(context),
+        candles=_bars(),
+        price=2400.0,
+    )
+    assert called == []
+    assert result.message == "halted"
+    assert store.count("trades") == 0
 
 
 def test_weekend_does_not_call_the_model(tmp_path):
@@ -942,6 +960,89 @@ def test_rate_limit_moves_to_the_next_model_then_grok():
     ]
 
 
+def test_deepseek_answers_before_gemini():
+    def post(_payload):
+        raise AssertionError("gemini should not run")
+
+    decision = decide(
+        Settings(deepseek_api_key="ds", gemini_api_key="test"),
+        {},
+        pause=lambda _seconds: None,
+        post=post,
+        deepseek_post=lambda payload: (
+            _grok_body() if payload["model"] == "deepseek-flash" else (_ for _ in ()).throw(AssertionError(payload["model"]))
+        ),
+        grok_post=lambda _payload: (_ for _ in ()).throw(AssertionError("grok should not run")),
+    )
+    assert decision.action == "none"
+
+
+def test_deepseek_posts_flash_with_thinking_off():
+    seen: dict[str, object] = {}
+
+    class Response:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return _grok_body()
+
+    def fake_post(url, *, json, headers, timeout):
+        seen["url"] = url
+        seen["model"] = json["model"]
+        seen["thinking"] = json["thinking"]
+        seen["format"] = json["response_format"]
+        seen["timeout"] = timeout
+        assert headers["Authorization"] == "Bearer ds-key"
+        return Response()
+
+    import poc.ai.client as client
+
+    original = client.httpx.post
+    client.httpx.post = fake_post
+    try:
+        decision = decide(
+            Settings(deepseek_api_key="ds-key", gemini_api_key="test"),
+            {"price": 1},
+            pause=lambda _seconds: None,
+        )
+    finally:
+        client.httpx.post = original
+    assert seen["url"] == "https://api.deepseek.com/chat/completions"
+    assert seen["model"] == "deepseek-flash"
+    assert seen["thinking"] == {"type": "disabled"}
+    assert seen["format"] == {"type": "json_object"}
+    assert seen["timeout"] == 90.0
+    assert decision.action == "none"
+
+
+def test_deepseek_rate_limit_moves_to_gemini():
+    waits: list[float] = []
+    notes: list[str] = []
+    gemini: list[str] = []
+
+    def post(payload):
+        gemini.append(payload["model"])
+        return _gemini_body()
+
+    decision = decide(
+        Settings(deepseek_api_key="ds", gemini_api_key="test", grok_api_key="test"),
+        {},
+        pause=waits.append,
+        post=post,
+        deepseek_post=lambda _payload: (_ for _ in ()).throw(RuntimeError("429 Too Many Requests")),
+        grok_post=lambda _payload: (_ for _ in ()).throw(AssertionError("grok should not run")),
+        on_fallback=notes.append,
+    )
+    assert gemini == ["gemini-4-hydrogen"]
+    assert waits == []
+    assert decision.action == "none"
+    assert notes == [
+        "deepseek-flash failed once. Last error: 429 Too Many Requests.\n"
+        "gemini-4-hydrogen:\nleave the book\nflat"
+    ]
+
+
 def test_gemini_success_does_not_call_grok():
     def grok_post(_payload):
         raise AssertionError("grok should not run")
@@ -1028,13 +1129,22 @@ def test_grok_key_accepts_either_env_name(monkeypatch):
     monkeypatch.delenv("GROK_MODEL", raising=False)
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     monkeypatch.delenv("GEMINI_ATTEMPTS", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
     monkeypatch.setenv("GROK_API_KEY", "from-grok")
     monkeypatch.setenv("GEMINI_API_KEY", "present")
     settings = Settings.from_env()
     assert settings.grok_api_key == "from-grok"
     assert settings.grok_model == "grok-4.7"
     assert settings.gemini_model == "gemini-4-hydrogen"
+    assert settings.deepseek_api_key == ""
+    assert settings.deepseek_model == "deepseek-flash"
     assert settings.gemini_attempts == 3
     assert settings.grok_timeout_sec == 180.0
     monkeypatch.setenv("XAI_API_KEY", "from-xai")
     assert Settings.from_env().grok_api_key == "from-xai"
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "from-deepseek")
+    monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-v4-pro")
+    chosen = Settings.from_env()
+    assert chosen.deepseek_api_key == "from-deepseek"
+    assert chosen.deepseek_model == "deepseek-v4-pro"

@@ -37,23 +37,24 @@ class Profile:
     val: float | None
     bars: int
     location: str = "unclear"
+    digits: int = 2
 
     def view(self) -> dict:
         return {
             "from": None if self.start is None else self.start.isoformat(),
             "to": None if self.end is None else self.end.isoformat(),
-            "poc": _round(self.poc),
-            "vah": _round(self.vah),
-            "val": _round(self.val),
+            "poc": _round(self.poc, self.digits),
+            "vah": _round(self.vah, self.digits),
+            "val": _round(self.val, self.digits),
             "bars": self.bars,
             "location": self.location,
         }
 
 
-def _round(value: float | None) -> float | None:
+def _round(value: float | None, digits: int = 2) -> float | None:
     if value is None:
         return None
-    return round(value, 2)
+    return round(value, digits)
 
 
 def bar_weight(bar: Bar) -> float:
@@ -124,21 +125,27 @@ def value_area(bins: Sequence[Bin], total: float) -> tuple[float | None, float |
     return bins[poc_i].mid, bins[hi].high, bins[lo].low
 
 
-def locate(price: float, poc: float | None, vah: float | None, val: float | None) -> str:
+def locate(
+    price: float,
+    poc: float | None,
+    vah: float | None,
+    val: float | None,
+    band: float = 2.0,
+) -> str:
     if poc is None or vah is None or val is None:
         return "unclear"
     if price > vah:
         return "above_vah"
     if price < val:
         return "below_val"
-    if abs(price - poc) <= 2:
+    if abs(price - poc) <= band:
         return "at_poc"
     if price >= poc:
         return "upper_value"
     return "lower_value"
 
 
-def build_profile(bars: Sequence[Bar], start: datetime, end: datetime) -> Profile:
+def build_profile(bars: Sequence[Bar], start: datetime, end: datetime, digits: int = 2) -> Profile:
     start = as_utc(start)
     end = as_utc(end)
     rows: list[tuple[Bar, float]] = []
@@ -155,8 +162,8 @@ def build_profile(bars: Sequence[Bar], start: datetime, end: datetime) -> Profil
         lo = bar.low if lo is None else min(lo, bar.low)
         hi = bar.high if hi is None else max(hi, bar.high)
     if not rows or lo is None or hi is None:
-        return Profile(start=start, end=end, poc=None, vah=None, val=None, bars=0)
-    step = choose_step(lo, hi)
+        return Profile(start=start, end=end, poc=None, vah=None, val=None, bars=0, digits=digits)
+    step = choose_step(lo, hi, precision=digits)
     min_p = math.floor(lo / step) * step
     max_p = math.ceil(hi / step) * step
     if max_p <= min_p:
@@ -190,11 +197,11 @@ def build_profile(bars: Sequence[Bar], start: datetime, end: datetime) -> Profil
             bins[index].total += share
     total = sum(item.total for item in bins)
     poc, vah, val = value_area(bins, total)
-    return Profile(start=start, end=end, poc=poc, vah=vah, val=val, bars=len(rows))
+    return Profile(start=start, end=end, poc=poc, vah=vah, val=val, bars=len(rows), digits=digits)
 
 
-def with_location(profile: Profile, price: float | None) -> Profile:
+def with_location(profile: Profile, price: float | None, band: float = 2.0) -> Profile:
     if price is None:
         return profile
-    profile.location = locate(price, profile.poc, profile.vah, profile.val)
+    profile.location = locate(price, profile.poc, profile.vah, profile.val, band)
     return profile

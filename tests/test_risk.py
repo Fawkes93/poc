@@ -9,7 +9,7 @@ from poc.risk import cash_pnl, check_entry, entry_block, lots_for_balance
 OPEN = datetime(2026, 11, 11, 12, tzinfo=timezone.utc)
 WEEKEND = datetime(2026, 11, 14, 12, tzinfo=timezone.utc)
 BREAK = datetime(2026, 11, 12, 21, 30, tzinfo=timezone.utc)
-SETTINGS = Settings(trading_enabled=True)
+SETTINGS = Settings()
 
 
 def _decision(**over) -> Decision:
@@ -74,7 +74,7 @@ def test_balance_sets_the_lot_and_keeps_the_price_stop():
     small = _check(_decision(), balance=80)
     assert small.ok
     assert small.volume == 0.01
-    missing = _check(_decision(), settings=Settings(trading_enabled=True, factor_mode="http"))
+    missing = _check(_decision(), settings=Settings(factor_mode="http"))
     assert missing.reason == "balance"
     assert _check(_decision(), balance=500, currency="EUR").reason == "balance_currency"
 
@@ -96,6 +96,21 @@ def test_stop_risk_above_cash_is_rejected():
 def test_low_reward_is_rejected():
     result = _check(_decision(stop_loss=2390, take_profit=2408))
     assert result.reason == "rr"
+
+
+def test_reward_may_equal_risk_and_a_higher_floor_still_applies():
+    assert _check(_decision(stop_loss=2390, take_profit=2410)).ok
+    assert _check(_decision(stop_loss=2390, take_profit=2409)).reason == "rr"
+    higher = _check(
+        _decision(stop_loss=2390, take_profit=2410),
+        settings=Settings(min_rr=1.5),
+    )
+    assert higher.reason == "rr"
+    clamped = _check(
+        _decision(stop_loss=2390, take_profit=2409),
+        settings=Settings(min_rr=0.5),
+    )
+    assert clamped.reason == "rr"
 
 
 def test_pending_buy_below_price_is_a_limit():

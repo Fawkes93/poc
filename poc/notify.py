@@ -77,9 +77,10 @@ def send_message(
     store: Store,
     text: str,
     http: httpx.Client | None = None,
+    inbox: Store | None = None,
 ) -> None:
     token = settings.telegram_bot_token
-    chats = message_chats(settings, store)
+    chats = message_chats(settings, inbox or store)
     if not token or not chats:
         store.log("info", "telegram_skipped", text[:500])
         return
@@ -95,14 +96,20 @@ def send_message(
             store.log("info", "telegram", f"{chat} {text[:500]}")
 
 
+def polling_error(exc: BaseException) -> None:
+    """Telegram retries polling itself. A bad gateway should stay one line."""
+    print(f"telegram polling: {exc}", flush=True)
+
+
 def start_bot(
     settings: Settings,
     store: Store,
     *,
     on_status: Callable[[], str],
-    on_halt: Callable[[], str],
-    on_resume: Callable[[], str],
-    on_flat: Callable[[], str],
+    on_halt: Callable[[str], str],
+    on_resume: Callable[[str], str],
+    on_flat: Callable[[str], str],
+    on_check: Callable[[str], str],
 ) -> Any:
     from telegram.ext import Application, CommandHandler
 
@@ -133,25 +140,50 @@ def start_bot(
 
     async def _guarded(update, action: Callable[[], str]) -> None:
         chat = _chat(update)
-        if not chat:
+        if not chat or update.message is None:
             return
         if not allowed(settings, store, chat):
             await update.message.reply_text("Not allowed.")
             return
-        text = await _in_thread(action)
-        await update.message.reply_text(text[:4000])
+        try:
+            text = await _in_thread(action)
+        except Exception as exc:
+            text = f"Command failed: {exc}"
+        await update.message.reply_text((text or "No reply.")[:4000])
+
+    def _pair(context: Any) -> str:
+        args = getattr(context, "args", None) or []
+        return " ".join(str(arg) for arg in args).strip()
 
     async def status(update, context) -> None:
         await _guarded(update, on_status)
 
     async def halt(update, context) -> None:
-        await _guarded(update, on_halt)
+        pair = _pair(context)
+        await _guarded(update, lambda: on_halt(pair))
 
     async def resume(update, context) -> None:
-        await _guarded(update, on_resume)
+        pair = _pair(context)
+        await _guarded(update, lambda: on_resume(pair))
 
     async def flat(update, context) -> None:
-        await _guarded(update, on_flat)
+        pair = _pair(context)
+        await _guarded(update, lambda: on_flat(pair))
+
+    async def check(update, context) -> None:
+        pair = _pair(context)
+        chat = _chat(update)
+        if not chat or update.message is None:
+            return
+        if not allowed(settings, store, chat):
+            await update.message.reply_text("Not allowed.")
+            return
+        await update.message.reply_text("Check running.")
+        try:
+            text = await _in_thread(lambda: on_check(pair))
+        except Exception as exc:
+            text = f"Command failed: {exc}"
+        await update.message.reply_text((text or "No reply.")[:4000])
 
     app = (
         Application.builder()
@@ -165,6 +197,7 @@ def start_bot(
     app.add_handler(CommandHandler("halt", halt))
     app.add_handler(CommandHandler("resume", resume))
     app.add_handler(CommandHandler("flat", flat))
+    app.add_handler(CommandHandler("check", check))
     return app
 
 

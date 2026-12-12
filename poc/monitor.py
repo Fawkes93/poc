@@ -286,11 +286,12 @@ _CHART_WINDOW = "last 7 days"
 
 
 def chart_view(symbol: str, store: Store, now: datetime | None = None) -> dict:
-    """Candles plus the next decision: prior value area, alerts, and the working order.
+    """Candles plus the forming decision: last price and the working order.
 
-    Swing zones and the developing week profile stay in the model context. The chart
-    only keeps the prior value area, wake prices, a resting order, and the last price.
-    Bars are always the book's 15-minute candles for the last seven days.
+    Prior value area, wake alerts, swing zones, and the developing week profile stay
+    in the model context. The chart only draws price plus a resting entry, stop, and
+    target so the next decision is readable. Bars are always the book's 15-minute
+    candles for the last seven days.
     """
     moment = as_utc(now or datetime.now(timezone.utc))
     digits = _digits(symbol)
@@ -306,13 +307,7 @@ def chart_view(symbol: str, store: Store, now: datetime | None = None) -> dict:
             }
         )
     cycle = _latest_cycle(store)
-    prior = cycle.get("prior") if isinstance(cycle.get("prior"), dict) else {}
     lines: list[dict] = []
-    _add_line(lines, "prior POC", prior.get("poc"), "#f59e0b", "solid", digits)
-    _add_line(lines, "prior VAH", prior.get("vah"), "#38bdf8", "solid", digits)
-    _add_line(lines, "prior VAL", prior.get("val"), "#34d399", "solid", digits)
-    for alert in store.alerts():
-        _add_line(lines, f"alert {alert['type']}", alert.get("price"), "#c4b5fd", "dashed", digits)
     pending = store.pending() or {}
     _add_line(lines, "entry", pending.get("entry_price"), "#e7e5e4", "solid", digits)
     _add_line(lines, "stop", pending.get("stop_loss"), "#f87171", "solid", digits)

@@ -171,10 +171,12 @@ def test_each_pair_has_its_own_chart_and_log(tmp_path):
         assert page.index("<h2>EURUSD <span class=\"meta\">15m · last 7 days</span></h2>") < page.index(
             "euro quote"
         )
-        assert "prior POC 2390.00" in page
-        assert "alert resistance 2412.50" in page
         assert "entry 2410.00" in page
-        assert "prior POC 1.07500" in page
+        assert "stop 2425.00" in page
+        assert "target 2380.00" in page
+        assert "price 2400.00" in page
+        assert "prior POC" not in page
+        assert "alert resistance" not in page
         assert "week POC" not in page
         assert "support 2360" not in page
         assert "resistance 2420" not in page
@@ -187,6 +189,8 @@ def test_each_pair_has_its_own_chart_and_log(tmp_path):
         assert '<section id="XAUUSD" hidden>' in euro
         assert '<section id="EURUSD">' in euro
         assert 'href="/?pair=EURUSD"' in euro
+        assert "price 1.08050" in euro
+        assert "entry" not in euro.split('<section id="EURUSD">', 1)[1].split("</section>", 1)[0]
         with urlopen(monitor.url + "chart.json") as response:
             charts = json.load(response)
         assert [item["symbol"] for item in charts] == ["XAUUSD", "EURUSD"]
@@ -195,17 +199,14 @@ def test_each_pair_has_its_own_chart_and_log(tmp_path):
         assert charts[0]["candles"][0]["close"] == 2400
         titles = [line["title"] for line in charts[0]["lines"]]
         assert titles == [
-            "prior POC",
-            "prior VAH",
-            "prior VAL",
-            "alert resistance",
             "entry",
             "stop",
             "target",
             "price",
         ]
-        assert any(line["title"] == "prior POC" and line["price"] == 2390 for line in charts[0]["lines"])
-        assert any(line["title"] == "prior POC" and line["price"] == 1.075 for line in charts[1]["lines"])
+        assert [line["title"] for line in charts[1]["lines"]] == ["price"]
+        assert any(line["title"] == "entry" and line["price"] == 2410 for line in charts[0]["lines"])
+        assert any(line["title"] == "price" and line["price"] == 1.0805 for line in charts[1]["lines"])
     finally:
         monitor.shutdown()
 

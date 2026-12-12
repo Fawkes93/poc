@@ -115,7 +115,7 @@ pytest -q
 
 ## Logs
 
-`python -m poc` serves the log at http://127.0.0.1:8787/. Each pair has its own candlestick chart, drawn with TradingView's free Lightweight Charts library, and its own log under that chart. The chart is labeled `15m · last 7 days` and shows only the next decision: the prior value area, alert prices that wake a check, and the working order's entry, stop, and target. Swing zones and the developing week profile stay off the chart. Times are shown as `21 Nov 18:05` UTC. The page refreshes every 5 seconds and can be limited to today, yesterday, or last week, and to Info, Warning, or Error. Last week is the previous Monday through Sunday. Rows older than that week are deleted. Warning is the `warn` level in SQLite. Error also includes rows from the errors table. The page binds to localhost. Set `LOG_HTTP=false` to leave it off.
+`python -m poc` serves the log at http://127.0.0.1:8787/. Each pair has its own candlestick chart, drawn with TradingView's free Lightweight Charts library, and its own log under that chart. The chart is labeled `15m · last 7 days` and shows only the forming decision: last price plus the working order's entry, stop, and target. Prior value area, wake alerts, swing zones, and the developing week profile stay off the chart. Times are shown as `21 Nov 18:05` UTC. The page refreshes every 5 seconds and can be limited to today, yesterday, or last week, and to Info, Warning, or Error. Last week is the previous Monday through Sunday. Rows older than that week are deleted. Warning is the `warn` level in SQLite. Error also includes rows from the errors table. The page binds to localhost. Set `LOG_HTTP=false` to leave it off.
 
 ## Messages
 

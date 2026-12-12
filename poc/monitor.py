@@ -282,7 +282,11 @@ def _add_line(lines: list[dict], title: str, value: object, color: str, style: s
 
 
 def chart_view(symbol: str, store: Store, now: datetime | None = None) -> dict:
-    """Candles plus the value area, zones, alerts, and the working order."""
+    """Candles plus the next decision: prior value area, alerts, and the working order.
+
+    Swing zones and the developing week profile stay in the model context. The chart
+    only keeps the prior value area, wake prices, a resting order, and the last price.
+    """
     moment = as_utc(now or datetime.now(timezone.utc))
     digits = _digits(symbol)
     candles = []
@@ -298,20 +302,10 @@ def chart_view(symbol: str, store: Store, now: datetime | None = None) -> dict:
         )
     cycle = _latest_cycle(store)
     prior = cycle.get("prior") if isinstance(cycle.get("prior"), dict) else {}
-    developing = cycle.get("developing") if isinstance(cycle.get("developing"), dict) else {}
     lines: list[dict] = []
     _add_line(lines, "prior POC", prior.get("poc"), "#f59e0b", "solid", digits)
     _add_line(lines, "prior VAH", prior.get("vah"), "#38bdf8", "solid", digits)
     _add_line(lines, "prior VAL", prior.get("val"), "#34d399", "solid", digits)
-    _add_line(lines, "week POC", developing.get("poc"), "#fbbf24", "dashed", digits)
-    _add_line(lines, "week VAH", developing.get("vah"), "#7dd3fc", "dashed", digits)
-    _add_line(lines, "week VAL", developing.get("val"), "#6ee7b7", "dashed", digits)
-    _add_line(lines, "support", cycle.get("nearest_support"), "#86efac", "solid", digits)
-    _add_line(lines, "resistance", cycle.get("nearest_resistance"), "#fca5a5", "solid", digits)
-    zones = cycle.get("zones") if isinstance(cycle.get("zones"), list) else []
-    for zone in zones[:8]:
-        if isinstance(zone, dict):
-            _add_line(lines, str(zone.get("kind") or "zone"), zone.get("price"), "#a8a29e", "dashed", digits)
     for alert in store.alerts():
         _add_line(lines, f"alert {alert['type']}", alert.get("price"), "#c4b5fd", "dashed", digits)
     pending = store.pending() or {}

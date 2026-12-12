@@ -110,7 +110,7 @@ def test_log_page_is_dark_and_light_keeps_the_filters(tmp_path):
 def test_each_pair_has_its_own_chart_and_log(tmp_path):
     from poc.market import Bar
 
-    opened = datetime(2026, 12, 4, 10, tzinfo=timezone.utc)
+    opened = as_utc(datetime.now(timezone.utc)) - timedelta(days=1)
     gold = Store(tmp_path / "gold.sqlite")
     euro = Store(tmp_path / "euro.sqlite")
     gold.save_bars([Bar(opened, 2390, 2405, 2380, 2400, tick_count=10)])
@@ -121,11 +121,30 @@ def test_each_pair_has_its_own_chart_and_log(tmp_path):
             {
                 "price": 2400,
                 "prior": {"poc": 2390, "vah": 2410, "val": 2370},
+                "developing": {"poc": 2395, "vah": 2415, "val": 2375},
                 "nearest_support": 2360,
+                "nearest_resistance": 2420,
+                "zones": [
+                    {"price": 2360, "kind": "support"},
+                    {"price": 2350, "kind": "support"},
+                    {"price": 2340, "kind": "support"},
+                    {"price": 2420, "kind": "resistance"},
+                    {"price": 2430, "kind": "resistance"},
+                    {"price": 2440, "kind": "resistance"},
+                ],
             }
         ),
     )
     gold.set_alerts([{"price": 2412.5, "type": "resistance"}])
+    gold.set_pending(
+        {
+            "entry_price": 2410,
+            "stop_loss": 2425,
+            "take_profit": 2380,
+            "side": "sell",
+            "order_id": "1",
+        }
+    )
     gold.log("info", "quote", "gold quote")
     euro.save_bars([Bar(opened, 1.08, 1.081, 1.079, 1.0805, tick_count=10)])
     euro.log(
@@ -148,7 +167,11 @@ def test_each_pair_has_its_own_chart_and_log(tmp_path):
         assert page.index("<h2>EURUSD</h2>") < page.index("euro quote")
         assert "prior POC 2390.00" in page
         assert "alert resistance 2412.50" in page
+        assert "entry 2410.00" in page
         assert "prior POC 1.07500" in page
+        assert "week POC" not in page
+        assert "support 2360" not in page
+        assert "resistance 2420" not in page
         assert "lightweight-charts" in page
         assert "height:840" in page
         assert 'href="/?pair=XAUUSD"' in page
@@ -162,6 +185,17 @@ def test_each_pair_has_its_own_chart_and_log(tmp_path):
             charts = json.load(response)
         assert [item["symbol"] for item in charts] == ["XAUUSD", "EURUSD"]
         assert charts[0]["candles"][0]["close"] == 2400
+        titles = [line["title"] for line in charts[0]["lines"]]
+        assert titles == [
+            "prior POC",
+            "prior VAH",
+            "prior VAL",
+            "alert resistance",
+            "entry",
+            "stop",
+            "target",
+            "price",
+        ]
         assert any(line["title"] == "prior POC" and line["price"] == 2390 for line in charts[0]["lines"])
         assert any(line["title"] == "prior POC" and line["price"] == 1.075 for line in charts[1]["lines"])
     finally:

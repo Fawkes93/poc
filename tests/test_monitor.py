@@ -162,9 +162,15 @@ def test_each_pair_has_its_own_chart_and_log(tmp_path):
     assert monitor is not None
     try:
         page = urlopen(monitor.url).read().decode()
-        assert page.index("<h2>XAUUSD</h2>") < page.index("gold quote")
-        assert page.index("gold quote") < page.index("<h2>EURUSD</h2>")
-        assert page.index("<h2>EURUSD</h2>") < page.index("euro quote")
+        assert page.index("<h2>XAUUSD <span class=\"meta\">15m · last 7 days</span></h2>") < page.index(
+            "gold quote"
+        )
+        assert page.index("gold quote") < page.index(
+            "<h2>EURUSD <span class=\"meta\">15m · last 7 days</span></h2>"
+        )
+        assert page.index("<h2>EURUSD <span class=\"meta\">15m · last 7 days</span></h2>") < page.index(
+            "euro quote"
+        )
         assert "prior POC 2390.00" in page
         assert "alert resistance 2412.50" in page
         assert "entry 2410.00" in page
@@ -184,6 +190,8 @@ def test_each_pair_has_its_own_chart_and_log(tmp_path):
         with urlopen(monitor.url + "chart.json") as response:
             charts = json.load(response)
         assert [item["symbol"] for item in charts] == ["XAUUSD", "EURUSD"]
+        assert charts[0]["interval"] == "15m"
+        assert charts[0]["window"] == "last 7 days"
         assert charts[0]["candles"][0]["close"] == 2400
         titles = [line["title"] for line in charts[0]["lines"]]
         assert titles == [

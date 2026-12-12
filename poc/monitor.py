@@ -281,11 +281,16 @@ def _add_line(lines: list[dict], title: str, value: object, color: str, style: s
     lines.append({"title": title, "price": price, "color": color, "style": style})
 
 
+_CHART_INTERVAL = "15m"
+_CHART_WINDOW = "last 7 days"
+
+
 def chart_view(symbol: str, store: Store, now: datetime | None = None) -> dict:
     """Candles plus the next decision: prior value area, alerts, and the working order.
 
     Swing zones and the developing week profile stay in the model context. The chart
     only keeps the prior value area, wake prices, a resting order, and the last price.
+    Bars are always the book's 15-minute candles for the last seven days.
     """
     moment = as_utc(now or datetime.now(timezone.utc))
     digits = _digits(symbol)
@@ -313,7 +318,14 @@ def chart_view(symbol: str, store: Store, now: datetime | None = None) -> dict:
     _add_line(lines, "stop", pending.get("stop_loss"), "#f87171", "solid", digits)
     _add_line(lines, "target", pending.get("take_profit"), "#4ade80", "solid", digits)
     _add_line(lines, "price", cycle.get("price"), "#ffffff", "dotted", digits)
-    return {"symbol": symbol, "digits": digits, "candles": candles, "lines": lines}
+    return {
+        "symbol": symbol,
+        "interval": _CHART_INTERVAL,
+        "window": _CHART_WINDOW,
+        "digits": digits,
+        "candles": candles,
+        "lines": lines,
+    }
 
 
 def _charts(sources: list[tuple[str, Store]], now: datetime) -> list[dict]:
@@ -374,8 +386,11 @@ def _page(
         else:
             plot = ""
         hidden = "" if shown else " hidden"
+        interval = escape(str(chart.get("interval") or _CHART_INTERVAL))
+        window = escape(str(chart.get("window") or _CHART_WINDOW))
         blocks.append(
-            f'<section id="{escape(symbol)}"{hidden}><h2>{escape(symbol)}</h2>'
+            f'<section id="{escape(symbol)}"{hidden}>'
+            f"<h2>{escape(symbol)} <span class=\"meta\">{interval} · {window}</span></h2>"
             f"{plot}{_legend(chart)}{_table(rows)}</section>"
         )
     payload = json.dumps(charts).replace("<", "\\u003c")
@@ -428,6 +443,7 @@ def _page(
         "body{font:14px/1.45 ui-sans-serif,system-ui,sans-serif;margin:24px;color:var(--fg);background:var(--bg)}"
         "h1{font-size:18px;font-weight:600;margin:0 0 16px}"
         "h2{font-size:16px;font-weight:600;margin:28px 0 10px}"
+        "h2 .meta{font-weight:500;color:var(--muted);font-size:13px;margin-left:8px}"
         "nav{margin:0 0 10px}"
         "nav a{display:inline-block;margin:0 8px 0 0;padding:4px 10px;border:1px solid var(--chip);border-radius:999px;"
         "color:inherit;text-decoration:none}"
